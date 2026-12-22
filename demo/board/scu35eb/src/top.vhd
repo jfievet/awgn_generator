@@ -4,9 +4,7 @@ use IEEE.numeric_std.all;
 entity top is
     generic (
         simu   : integer := 0;
-        target : integer := 1; -- 0: altera, 1: xilinx
-        trng   : boolean := FALSE;
-        sdram  : boolean := FALSE -- works with de0 sdram
+        target : integer := 1 -- 0: altera, 1: xilinx
     );
     port (
         SYSTEM_R_CLK_P  : in std_logic;
@@ -30,7 +28,7 @@ architecture rtl of top is
 
 
     constant USE_ASYNC_RESET            : boolean   := FALSE;
-    constant USE_SYNC_RESET             : boolean   := FALSE;
+    constant USE_SYNC_RESET             : boolean   := TRUE;
     constant ASYNC_RESET_ACTIVE         : std_logic := '1';
     constant SYNC_RESET_ACTIVE          : std_logic := '1';
     constant clock_frequency            : natural := 200_000_000;
