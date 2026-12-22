@@ -54,6 +54,15 @@ architecture rtl of bm_histogram_engine is
         if v = COUNT_MAX then return v; end if;
         return v+1;
     end function;
+    
+    signal ram_wr_en   : std_logic;
+    signal ram_wr_addr : unsigned(HIST_ADDR_BITS-1 downto 0);
+    signal ram_wr_data : count_t;
+    signal ram_rd_en   : std_logic;
+
+    attribute ram_style : string;
+    attribute ram_style of memory : signal is "block";
+    
 begin
     assert HIST_ADDR_BITS >= 4 and HIST_ADDR_BITS <= 10
         report "HIST_ADDR_BITS must be 4..10" severity failure;
@@ -85,22 +94,6 @@ begin
     export_statistics : for i in 0 to 12 generate
         statistics(64*i+63 downto 64*i) <= std_logic_vector(resize(counts(i),64));
     end generate;
-
-    -- No reset on memory or its output register: simple dual-port BRAM template.
-    -- Correctness does not depend on the device's read-during-write mode.
-    memory_ports : process(aclk)
-    begin
-        if rising_edge(aclk) then
-            if clear_active = '1' then
-                memory(to_integer(clear_addr)) <= (others => '0');
-            elsif write_valid = '1' then
-                memory(to_integer(write_addr)) <= write_data;
-            end if;
-            if read_enable = '1' and clear_active = '0' then
-                ram_q <= memory(to_integer(read_addr));
-            end if;
-        end if;
-    end process;
 
     accumulation : process(aclk)
         variable base : count_t;
@@ -177,4 +170,39 @@ begin
             end if;
         end if;
     end process;
+    
+    --------------------------------------------------------
+    -- RAM write port multiplexing
+    --------------------------------------------------------
+
+    ram_wr_en <= clear_active or write_valid;
+
+    ram_wr_addr <= clear_addr when clear_active = '1'
+                   else write_addr;
+
+    ram_wr_data <= (others => '0') when clear_active = '1'
+                   else write_data;
+
+    ram_rd_en <= read_enable and not clear_active;
+
+    --------------------------------------------------------
+    -- Simple dual-port Block RAM
+    --------------------------------------------------------
+
+    memory_ports : process(aclk)
+    begin
+        if rising_edge(aclk) then
+
+            if ram_wr_en = '1' then
+                memory(to_integer(ram_wr_addr)) <= ram_wr_data;
+            end if;
+
+            if ram_rd_en = '1' then
+                ram_q <= memory(to_integer(read_addr));
+            end if;
+
+        end if;
+    end process;
+    
+    
 end architecture;
