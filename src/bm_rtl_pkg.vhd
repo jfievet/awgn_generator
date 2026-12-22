@@ -29,7 +29,6 @@ package bm_rtl_pkg is
     -- Each block preserves metadata and updates only its computed fields.
     type bm_token_t is record
         valid, single, two : std_logic;
-        sample : bm_s64;
         x, y, z : bm_s64;
         exponent_value : unsigned(6 downto 0);
         phase, radicand, root, remainder_value, radius : bm_u64;
@@ -37,7 +36,7 @@ package bm_rtl_pkg is
         quadrant : unsigned(1 downto 0);
     end record;
     constant BM_EMPTY_TOKEN : bm_token_t := (
-        valid => '0', single => '0', two => '0', sample => (others => '0'),
+        valid => '0', single => '0', two => '0',
         x => (others => '0'), y => (others => '0'), z => (others => '0'),
         exponent_value => (others => '0'), phase => (others => '0'),
         radicand => (others => '0'), root => (others => '0'),
@@ -54,6 +53,8 @@ package bm_rtl_pkg is
     function bm_config_valid(c : bm_config_t) return boolean;
     function fm_mask(bits : positive) return bm_u64;
     function fm_wrap(v : bm_s64; bits : positive) return bm_s64;
+    function fm_addsub_wrap(a, b : bm_s64; bits : positive;
+                            subtract : std_logic) return bm_s64;
     function fm_signed(v : bm_s64; bits : positive; overflow : natural) return bm_s64;
     function fm_unsigned(v : bm_u64; bits : positive; overflow : natural) return bm_u64;
     function right_round(v : bm_u64; n, nearest : natural) return bm_u64;
@@ -158,6 +159,22 @@ package body bm_rtl_pkg is
     begin return shift_right(not U_ZERO, 64-bits); end;
     function fm_wrap(v : bm_s64; bits : positive) return bm_s64 is
     begin return resize(v(bits-1 downto 0), 64); end;
+    -- One extended addition implements both modular addition and subtraction.
+    -- The low guard column (1 + subtract) supplies the subtraction carry-in.
+    -- Slice before sign extension: signed resize would preserve the old sign
+    -- when narrowing and would not implement the required modular wrap.
+    function fm_addsub_wrap(a, b : bm_s64; bits : positive;
+                            subtract : std_logic) return bm_s64 is
+        variable invert_mask : unsigned(bits-1 downto 0);
+        variable selected_b : unsigned(bits-1 downto 0);
+        variable extended_sum : unsigned(bits downto 0);
+    begin
+        invert_mask := (others => subtract);
+        selected_b := unsigned(b(bits-1 downto 0)) xor invert_mask;
+        extended_sum := (unsigned(a(bits-1 downto 0)) & '1') +
+                        (selected_b & subtract);
+        return resize(signed(extended_sum(bits downto 1)),64);
+    end;
     function fm_signed(v : bm_s64; bits : positive; overflow : natural) return bm_s64 is
         constant hi : bm_s64 := signed(shift_left(U_ONE, bits-1)-U_ONE);
         constant lo : bm_s64 := -hi-1;

@@ -38,23 +38,33 @@ begin
 
     sqrt_stages : for i in 0 to NS-1 generate
         constant K : natural := SQ_IN+i;
-        signal shifted_remainder, trial : bm_u64;
+        constant R_BITS : positive := CONFIG.sqrt_remainder_bits;
+        -- Before iteration i there are i root bits; the result has i+1.
+        -- R_BITS >= NS+2 contains both the masked remainder and the trial.
+        signal shifted_remainder, trial : unsigned(R_BITS-1 downto 0);
+        signal difference : unsigned(R_BITS downto 0);
+        signal next_root : unsigned(i downto 0);
+        signal root_bit : unsigned(0 downto 0);
     begin
-        shifted_remainder <= (shift_left(pipe(K).remainder_value,2) or
-            (shift_right(pipe(K).radicand,2*(NS-1-i)) and to_unsigned(3,64))) and fm_mask(CONFIG.sqrt_remainder_bits);
-        trial <= shift_left(pipe(K).root,2) or U_ONE;
+        shifted_remainder <= shift_left(resize(pipe(K).remainder_value,R_BITS),2) or
+            resize(shift_right(pipe(K).radicand,2*(NS-1-i)) and to_unsigned(3,64),R_BITS);
+        trial <= shift_left(resize(pipe(K).root,R_BITS),2) or to_unsigned(1,R_BITS);
+        -- Zero extension makes the high difference bit an unsigned borrow.
+        difference <= ('0' & shifted_remainder)-('0' & trial);
+        root_bit(0) <= not difference(R_BITS);
+        next_root <= shift_left(resize(pipe(K).root,i+1),1) or
+                     resize(root_bit,i+1);
         process(aclk)
         begin
             if rising_edge(aclk) then
                 if aresetn = '0' then pipe(K+1) <= BM_EMPTY_TOKEN;
                 elsif advance = '1' then
                     pipe(K+1) <= pipe(K);
-                    if shifted_remainder >= trial then
-                        pipe(K+1).remainder_value <= shifted_remainder-trial;
-                        pipe(K+1).root <= shift_left(pipe(K).root,1) or U_ONE;
+                    pipe(K+1).root <= resize(next_root,64);
+                    if difference(R_BITS) = '0' then
+                        pipe(K+1).remainder_value <= resize(difference(R_BITS-1 downto 0),64);
                     else
-                        pipe(K+1).remainder_value <= shifted_remainder;
-                        pipe(K+1).root <= shift_left(pipe(K).root,1);
+                        pipe(K+1).remainder_value <= resize(shifted_remainder,64);
                     end if;
                 end if;
             end if;

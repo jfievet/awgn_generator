@@ -45,22 +45,20 @@ begin
     log_stages : for i in 0 to CONFIG.log_iterations-1 generate
         constant SHIFT : positive := log_shift(i);
         constant ANGLE : bm_s64 := signed(fm_constant(BM_ATANH_Q60(SHIFT),CONFIG.log_const_frac_bits,CONFIG.log_z_frac_bits));
+        signal subtract_xy : std_logic;
+        signal z_delta : bm_s64;
     begin
+        subtract_xy <= not pipe(i).y(63);
+        z_delta <= ANGLE when pipe(i).y(63) = '0' else -ANGLE;
         process(aclk)
         begin
             if rising_edge(aclk) then
                 if aresetn = '0' then pipe(i+1) <= BM_EMPTY_TOKEN;
                 elsif advance = '1' then
                     pipe(i+1) <= pipe(i);
-                    if pipe(i).y >= 0 then
-                        pipe(i+1).x <= fm_wrap(pipe(i).x-shift_right(pipe(i).y,SHIFT),CONFIG.log_x_bits);
-                        pipe(i+1).y <= fm_wrap(pipe(i).y-shift_right(pipe(i).x,SHIFT),CONFIG.log_y_bits);
-                        pipe(i+1).z <= fm_wrap(pipe(i).z+ANGLE,CONFIG.log_z_bits);
-                    else
-                        pipe(i+1).x <= fm_wrap(pipe(i).x+shift_right(pipe(i).y,SHIFT),CONFIG.log_x_bits);
-                        pipe(i+1).y <= fm_wrap(pipe(i).y+shift_right(pipe(i).x,SHIFT),CONFIG.log_y_bits);
-                        pipe(i+1).z <= fm_wrap(pipe(i).z-ANGLE,CONFIG.log_z_bits);
-                    end if;
+                    pipe(i+1).x <= fm_addsub_wrap(pipe(i).x,shift_right(pipe(i).y,SHIFT),CONFIG.log_x_bits,subtract_xy);
+                    pipe(i+1).y <= fm_addsub_wrap(pipe(i).y,shift_right(pipe(i).x,SHIFT),CONFIG.log_y_bits,subtract_xy);
+                    pipe(i+1).z <= fm_addsub_wrap(pipe(i).z,z_delta,CONFIG.log_z_bits,'0');
                 end if;
             end if;
         end process;

@@ -102,9 +102,12 @@ architecture rtl of bm_axis_rtl is
     constant SQ_END : natural := SQ_IN+NS;
     constant T_IN : natural := SQ_END+1;
     constant T_END : natural := max_nat(T_IN,BM_TRIG_ITERATIONS+1)+1;
+    constant PHASE_DELAY : natural := T_END-1-(BM_TRIG_ITERATIONS+1);
+    type phase_pipeline_t is array(natural range <>) of unsigned(BM_U2_BITS-1 downto 0);
+    signal phase_pipe : phase_pipeline_t(0 to PHASE_DELAY);
     signal input_token, normalized_token, log_token, result_token : bm_token_t;
+    signal trig_input, trig_result : bm_token_t;
     signal pipe : bm_pipeline_t(T_IN to T_END);
-    signal trig_pipe : bm_pipeline_t(BM_TRIG_ITERATIONS+1 to T_END-1);
     signal advance, issue, input_ready, output_valid : std_logic;
     signal busy, cooldown, cached_valid, second_valid : std_logic;
     signal to_generate, to_transfer : unsigned(31 downto 0);
@@ -123,12 +126,11 @@ begin
     raw_u1 <= nonzero(shift_right(next_state,BM_PRNG_BITS-BM_U1_BITS));
     raw_u2 <= shift_right(pair_state,BM_PRNG_BITS-BM_U2_BITS);
     -- Combinational launch metadata; bm_log owns the original input register.
-    launch_token : process(issue, cached_valid, cached_sample, to_generate, raw_u1, raw_u2)
+    launch_token : process(issue, cached_valid, to_generate, raw_u1, raw_u2)
     begin
         input_token <= BM_EMPTY_TOKEN;
         input_token.valid <= issue;
         input_token.single <= cached_valid;
-        input_token.sample <= cached_sample;
         if to_generate >= 2 then input_token.two <= '1'; end if;
         input_token.x <= signed(raw_u1);
         input_token.phase <= raw_u2;
@@ -145,19 +147,27 @@ begin
         port map (aclk => aclk, aresetn => aresetn, advance => advance,
                   input_token => log_token, output_token => pipe(T_IN));
 
+    -- Delay only the phase, rather than both CORDIC outputs and the quadrant.
+    -- Index zero is a wire, so PHASE_DELAY=0 needs no special array bounds.
+    phase_pipe(0) <= normalized_token.phase(BM_U2_BITS-1 downto 0);
+    trig_launch : process(phase_pipe)
+    begin
+        trig_input <= BM_EMPTY_TOKEN;
+        trig_input.phase <= resize(phase_pipe(PHASE_DELAY),64);
+    end process;
+
     trig_block : entity work.bm_trig
         generic map (CONFIG => CONFIG)
         port map (aclk => aclk, aresetn => aresetn, advance => advance,
-                  input_token => normalized_token,
-                  output_token => trig_pipe(BM_TRIG_ITERATIONS+1));
+                  input_token => trig_input, output_token => trig_result);
 
-    trig_alignment : for i in BM_TRIG_ITERATIONS+1 to T_END-2 generate
+    phase_alignment : for i in 1 to PHASE_DELAY generate
     begin
         process(aclk)
         begin
             if rising_edge(aclk) then
-                if aresetn = '0' then trig_pipe(i+1) <= BM_EMPTY_TOKEN;
-                elsif advance = '1' then trig_pipe(i+1) <= trig_pipe(i);
+                if aresetn = '0' then phase_pipe(i) <= (others => '0');
+                elsif advance = '1' then phase_pipe(i) <= phase_pipe(i-1);
                 end if;
             end if;
         end process;
@@ -172,10 +182,10 @@ begin
                 elsif advance = '1' then
                     pipe(i+1) <= pipe(i);
                     if i = T_END-1 then
-                        pipe(i+1).x <= trig_pipe(i).x;
-                        pipe(i+1).y <= trig_pipe(i).y;
-                        pipe(i+1).z <= trig_pipe(i).z;
-                        pipe(i+1).quadrant <= trig_pipe(i).quadrant;
+                        pipe(i+1).x <= trig_result.x;
+                        pipe(i+1).y <= trig_result.y;
+                        pipe(i+1).z <= trig_result.z;
+                        pipe(i+1).quadrant <= trig_result.quadrant;
                     end if;
                 end if;
             end if;
@@ -219,7 +229,11 @@ begin
                     output_sample <= second_sample; output_valid <= '1'; second_valid <= '0';
                 elsif result_token.valid = '1' then
                     output_valid <= '1';
-                    if result_token.single = '1' then output_sample <= result_token.sample;
+                    -- Issuing a single clears cached_valid, not cached_sample.
+                    -- Ordered results and one active command ensure that the
+                    -- next odd pair can only overwrite the cache after this
+                    -- single has consumed it. Global stalls preserve both.
+                    if result_token.single = '1' then output_sample <= cached_sample;
                     else
                         output_sample <= result_token.z0;
                         if result_token.two = '1' then

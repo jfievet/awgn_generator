@@ -53,6 +53,59 @@ These tests are provided for execution by the user; no compilation, simulation,
 or synthesis was performed while adding the RTL.
 
 
+## Resource-oriented RTL refactor
+
+The generator keeps an odd command's cached partner in `cached_sample` until
+the returning `single` token consumes it; the sample no longer travels through
+every arithmetic register. Results remain ordered, and no new command starts
+before the current command's final output transfer, so a later odd pair cannot
+overwrite the cache before that consumption.
+
+Branch alignment delays only the `BM_U2_BITS` phase before the trig CORDIC.
+Its delay is `max(T_IN, BM_TRIG_ITERATIONS+1) - (BM_TRIG_ITERATIONS+1)`;
+zero delay is supported. Both branches retain their original joining cycle,
+and the phase delay uses the same synchronous reset and global enable.
+The trig branch computes unconditionally: its token's VALID is not used at
+the join, whose metadata comes from the radius branch.
+
+CORDIC X/Y updates use one width-limited controlled adder per result. An
+extra low column supplies the subtraction carry-in in the same addition;
+arithmetic shifts precede truncation, and results are sign extended only after
+modular wrapping. Z selects a precomputed positive or negative angle and adds
+it. The root pipeline uses one zero-extended subtraction for both the trial
+comparison and the accepted remainder. Its high bit is the unsigned borrow;
+each stage has only `i+1` root bits. The configured remainder width preserves
+the original mask and contains the trial because it is at least `NS+2`.
+
+Public generics/ports, arithmetic formats, iterations, PRNG sequencing,
+serializer, output schedule, histogram and counter widths are unchanged.
+The behavioral VHDL and C models remain independent and unchanged.
+
+The default cache/phase changes structurally remove approximately 1560 and
+910 data-register bits respectively. These are estimates, not measured device
+savings; LUT sharing, packing, Fmax and the 20% resource targets require a new
+synthesis report. The old reports describe the generator without the histogram.
+
+Additional tests are supplied in `tb/bm_datapath_resources_tb.vhd` and the
+extended stream testbench. They cover modular-adder boundaries for widths
+4..60, exhaustive small-format root/phase sweeps against the independent model,
+rounding and overflow, pipeline stalls, cached singles, reset, unchanged first
+VALID latency, unequal CORDIC widths, and positive/zero phase alignment delay.
+The stream configurations include both PRNG widths with every rounding/overflow
+combination, equal branch lengths and a longer trig branch.
+
+For user execution from the repository root:
+
+```text
+python sim/run_bm_axis_rtl_tb.py
+python sim/run_bm_histogram_axi_tb.py
+```
+
+The second command checks integration and retains VHDL-1993 compilation of RTL.
+The sample-file testcase uses `model/samples_raw.txt` only for the original
+default configuration. No compilation, elaboration, simulation or synthesis
+was run for this refactor; the new tests have not been executed.
+
 ## AXI4-Lite histogram analyzer
 
 `src/bm_histogram_axi.vhd` integrates the real generator with a synchronous BRAM

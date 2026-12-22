@@ -39,22 +39,21 @@ begin
     trig_stages : for i in 0 to CONFIG.trig_iterations-1 generate
         constant K : natural := 1+i;
         constant ANGLE : bm_s64 := signed(fm_constant(BM_ATAN_TURN_Q60(i),CONFIG.trig_const_frac_bits,CONFIG.trig_z_frac_bits));
+        signal subtract_x, subtract_y : std_logic;
+        signal z_delta : bm_s64;
     begin
+        subtract_x <= not trig_pipe(K).z(63);
+        subtract_y <= trig_pipe(K).z(63);
+        z_delta <= -ANGLE when trig_pipe(K).z(63) = '0' else ANGLE;
         process(aclk)
         begin
             if rising_edge(aclk) then
                 if aresetn = '0' then trig_pipe(K+1) <= BM_EMPTY_TOKEN;
                 elsif advance = '1' then
                     trig_pipe(K+1) <= trig_pipe(K);
-                    if trig_pipe(K).z >= 0 then
-                        trig_pipe(K+1).x <= fm_wrap(trig_pipe(K).x-shift_right(trig_pipe(K).y,i),CONFIG.trig_x_bits);
-                        trig_pipe(K+1).y <= fm_wrap(trig_pipe(K).y+shift_right(trig_pipe(K).x,i),CONFIG.trig_y_bits);
-                        trig_pipe(K+1).z <= fm_wrap(trig_pipe(K).z-ANGLE,CONFIG.trig_z_bits);
-                    else
-                        trig_pipe(K+1).x <= fm_wrap(trig_pipe(K).x+shift_right(trig_pipe(K).y,i),CONFIG.trig_x_bits);
-                        trig_pipe(K+1).y <= fm_wrap(trig_pipe(K).y-shift_right(trig_pipe(K).x,i),CONFIG.trig_y_bits);
-                        trig_pipe(K+1).z <= fm_wrap(trig_pipe(K).z+ANGLE,CONFIG.trig_z_bits);
-                    end if;
+                    trig_pipe(K+1).x <= fm_addsub_wrap(trig_pipe(K).x,shift_right(trig_pipe(K).y,i),CONFIG.trig_x_bits,subtract_x);
+                    trig_pipe(K+1).y <= fm_addsub_wrap(trig_pipe(K).y,shift_right(trig_pipe(K).x,i),CONFIG.trig_y_bits,subtract_y);
+                    trig_pipe(K+1).z <= fm_addsub_wrap(trig_pipe(K).z,z_delta,CONFIG.trig_z_bits,'0');
                 end if;
             end if;
         end process;
