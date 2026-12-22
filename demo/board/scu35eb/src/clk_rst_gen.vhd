@@ -1,0 +1,208 @@
+
+library IEEE;
+use IEEE.std_logic_1164.all;
+use IEEE.numeric_std.all;
+
+entity clk_rst_gen is
+    generic (  simu       : integer:=0;
+                target    : integer:=1 -- 0: altera, 1: xilinx
+    );
+ port (
+            clk             : in std_logic;
+            rst             : in std_logic;
+
+            clk0            : out std_logic;
+            rst0            : out std_logic;
+            rstn0           : out std_logic
+
+ );
+end entity clk_rst_gen;
+
+architecture rtl of clk_rst_gen is
+
+signal locked           : std_logic;
+signal locked_r1        : std_logic;
+signal locked_r2        : std_logic;
+signal locked_r3        : std_logic;
+
+signal debounce_counter : unsigned(7 downto 0);
+signal locked_debounced : std_logic;
+
+signal clk0_inside      : std_logic;
+signal rstn0_p1         : std_logic;
+signal rstn0_p2         : std_logic;
+
+signal clkfb      : std_logic;
+
+begin
+
+--template_pr: process(clk, rst)
+--begin
+--    if rst='1' then
+--    elsif rising_edge(clk) then
+--    end if;
+--end process;
+
+label_on_simu: if simu = 1 generate 
+
+    clk0_pr: process
+    begin
+    
+        clk0_inside <= '0';
+        wait for 5 ns;
+        clk0_inside <= '1';
+        wait for 5 ns;
+        
+    end process;
+    
+    locked_pr: process
+    begin
+    
+        locked <= '0';
+        wait for 1 us;
+        locked <= '1';
+        wait;
+
+    end process;
+    
+end generate; 
+
+label_not_on_simu_altera: if simu = 0  and target = 0 generate 
+
+    pll_inst: entity work.pll 
+        PORT MAP
+        (
+            areset		=> rst,
+            inclk0		=> clk,
+            c0		    => clk0_inside,
+            locked		=> locked
+    );
+
+end generate; 
+
+label_not_on_simu_xilinx : if simu = 0 and target = 1 generate
+
+begin
+
+    pll_inst : work.PLLE3_BASE
+    generic map (
+        CLKFBOUT_MULT      => 10,
+        CLKFBOUT_PHASE     => 0.0,
+        CLKIN_PERIOD       => 10.0, -- 100 MHz input
+
+        CLKOUT0_DIVIDE     => 5,    -- 100 MHz output
+        CLKOUT0_DUTY_CYCLE => 0.5,
+        CLKOUT0_PHASE      => 0.0,
+
+        CLKOUT1_DIVIDE     => 1,
+        CLKOUT1_DUTY_CYCLE => 0.5,
+        CLKOUT1_PHASE      => 0.0,
+
+        CLKOUTPHY_MODE     => "VCO_2X",
+        DIVCLK_DIVIDE      => 1,
+
+        IS_CLKFBIN_INVERTED => '0',
+        IS_CLKIN_INVERTED   => '0',
+        IS_PWRDWN_INVERTED  => '0',
+        IS_RST_INVERTED     => '0',
+
+        REF_JITTER         => 0.01,
+        STARTUP_WAIT       => "FALSE"
+    )
+    port map (
+        ----------------------------------------------------------------
+        -- Outputs
+        ----------------------------------------------------------------
+        CLKOUT0     => clk0_inside,
+        CLKOUT0B    => open,
+        CLKOUT1     => open,
+        CLKOUT1B    => open,
+        CLKOUTPHY   => open,
+
+        CLKFBOUT    => clkfb,
+        LOCKED      => locked,
+
+        ----------------------------------------------------------------
+        -- Inputs
+        ----------------------------------------------------------------
+        CLKIN       => clk,
+
+        CLKOUTPHYEN => '0',
+        PWRDWN      => '0',
+        RST         => rst,
+
+        CLKFBIN     => clkfb
+    );
+
+end generate;
+
+label_no_pll: if simu = 0  and target = 2 generate 
+
+    locked <= '1';
+    clk0_inside <= clk;
+    
+
+end generate; 
+
+clk0 <= clk0_inside;
+
+--------------------------------------------------------
+-- LOCK DEBOUNCE
+--------------------------------------------------------
+
+lock_debounce_pr: process(clk, rst)
+begin
+    if rst='1' then
+    
+        locked_r1 <= '0';
+        locked_r2 <= '0';    
+        locked_r3 <= '0'; 
+
+        debounce_counter <= (others=>'0');
+        locked_debounced <= '0'; 
+        
+    elsif rising_edge(clk) then
+    
+        locked_r1 <= locked; 
+        locked_r2 <= locked_r1;     
+        locked_r3 <= locked_r2;  
+
+        if locked_r3='0' then
+            debounce_counter <= (others=>'0');
+            locked_debounced <= '0';
+        elsif locked_r3='1' and debounce_counter=to_unsigned(100,8) then
+            debounce_counter <= debounce_counter;
+            locked_debounced <= '1';
+        elsif locked_r3='1' then
+            debounce_counter <= debounce_counter+1;
+            locked_debounced <= '0';
+        end if;
+        
+    end if;
+end process;
+
+--------------------------------------------------------
+-- CLK0 RESETS
+--------------------------------------------------------
+
+clk0_rst_sync_pr: process(clk0_inside, locked_debounced)
+begin
+    if locked_debounced='0' then
+    
+        rstn0_p1    <= '0';
+        rstn0_p2    <= '0';
+        rstn0       <= '0';
+        rst0        <= '1';
+        
+    elsif rising_edge(clk0_inside) then
+    
+        rstn0_p1    <= locked_debounced;
+        rstn0_p2    <= rstn0_p1;
+        rstn0       <= rstn0_p2;
+        rst0        <= not(rstn0_p2);
+        
+    end if;
+end process;
+
+
+end rtl;
