@@ -2,13 +2,16 @@
 import serial
 import time
 import csv
+import signal
+from datetime import datetime
+from pathlib import Path
 
 # ---------------------------------------------------------
 # UART Configuration
 # ---------------------------------------------------------
 
 COM_PORT = "COM7"
-BAUDRATE = 250000
+BAUDRATE = 500000
 TIMEOUT = 2
 
 FRAME_START = 0xAA
@@ -301,6 +304,165 @@ def acquire_N():
         writer.writerows(stats)
     print("CSV files saved (overwritten on each acquisition).")
     
+def diagnostic_statistics():
+    # Low-word reads latch the corresponding high word, even while acquiring.
+    stats = [("TOTAL", read_count(0x0C)),
+             ("UNDERFLOW (< -8)", read_count(0x20)),
+             ("OVERFLOW (>= +8)", read_count(0x28))]
+    stats.extend((f"x > +{i+3}", read_count(0x30 + 8*i)) for i in range(5))
+    stats.extend((f"x < -{i+3}", read_count(0x58 + 8*i)) for i in range(5))
+    return stats
+
+
+def print_diagnostic_statistics(stats):
+    for name, count in stats:
+        print(f"{name:22s}: {count:20,d}")
+
+
+def save_diagnostic_csv(bins, stats):
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    suffix = 0
+    while True:
+        tag = stamp if suffix == 0 else f"{stamp}_{suffix}"
+        histogram = Path(f"awgn_histogram_{tag}.csv")
+        statistics = Path(f"awgn_statistics_{tag}.csv")
+        if not histogram.exists() and not statistics.exists():
+            break
+        suffix += 1
+    # Exclusive creation protects existing results, including same-second runs.
+    with histogram.open("x", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["bin", "lower_edge", "upper_edge", "count"])
+        for i, count in enumerate(bins):
+            writer.writerow([i, -8+i/64, -8+(i+1)/64, count])
+    with statistics.open("x", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["statistic", "count"])
+        writer.writerows(stats)
+    print(f"CSV files saved: {histogram}, {statistics}")
+    return histogram, statistics
+
+
+def acquire_diagnostic(n=None):
+    """Finite diagnostic, live counters, and one final histogram readback."""
+    if n is None:
+        while True:
+            try:
+                text = input("Number of samples (1..18446744073709551615): ").strip()
+                if not text.isascii() or not text.isdecimal():
+                    raise ValueError
+                n = int(text)
+                if not 1 <= n <= 0xFFFFFFFFFFFFFFFF:
+                    raise ValueError
+                break
+            except ValueError:
+                print("Enter a decimal integer between 1 and 18446744073709551615.")
+            except (KeyboardInterrupt, EOFError):
+                print("\nDiagnostic cancelled.")
+                return
+    if not isinstance(n, int) or not 1 <= n <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("Invalid diagnostic sample count")
+
+    interrupted = False
+
+    def request_stop(signum, frame):
+        nonlocal interrupted
+        if interrupted:
+            raise KeyboardInterrupt
+        interrupted = True
+        print("\nStop requested: waiting for the current command to finish.")
+        print("Ctrl+C again returns immediately without guaranteed CSV saving.")
+
+    previous_handler = signal.signal(signal.SIGINT, request_stop)
+    started = time.monotonic()
+    next_report = 250_000_000
+    scheduled = 0
+    try:
+        status = awgn_read(0x04)
+        if status & 0x09:
+            raise RuntimeError(f"AWGN busy or clearing: 0x{status:08X}")
+        print(f"\nDiagnostic target: {n:,} samples; PRNG state preserved.")
+        print("Live statistics are read sequentially while acquisition continues.")
+        awgn_write(0x00, 4)  # CLEAR results only, never reset the PRNG.
+        deadline = time.monotonic() + 30
+        while True:
+            status = awgn_read(0x04)
+            if status & 0x14:
+                raise RuntimeError(f"AWGN error/overflow: 0x{status:08X}")
+            if not status & 0x09:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Histogram clear timeout")
+            time.sleep(0.1)
+
+        while scheduled < n and not interrupted:
+            chunk = min(n - scheduled, 0xFFFFFFFF)
+            awgn_write(0x08, chunk)
+            if awgn_read(0x08) != chunk:
+                raise RuntimeError("N_SAMPLES readback mismatch")
+            if interrupted:
+                break
+            awgn_write(0x00, 2)  # CONTINUE: retain PRNG state and all counters.
+            scheduled += chunk
+            last_total = read_count(0x0C)
+            last_progress = time.monotonic()
+            while True:
+                status = awgn_read(0x04)
+                if status & 0x14:
+                    raise RuntimeError(f"AWGN error/overflow: 0x{status:08X}")
+                total = read_count(0x0C)
+                if total < last_total or total > scheduled:
+                    raise RuntimeError(f"Unexpected TOTAL counter: {total}")
+                now = time.monotonic()
+                if total != last_total:
+                    last_total, last_progress = total, now
+                if total >= next_report:
+                    stats = diagnostic_statistics()
+                    observed = stats[0][1]
+                    print(f"\nProgress: {observed:,}/{n:,} "
+                          f"({100*observed/n:.2f}%), elapsed {now-started:.1f} s")
+                    print_diagnostic_statistics(stats)
+                    next_report = (observed // 250_000_000 + 1) * 250_000_000
+                if (status & 0x0B) == 0x02:
+                    # STATUS precedes TOTAL; a completed command must match exactly.
+                    if total != scheduled:
+                        raise RuntimeError(f"TOTAL mismatch: {total} != {scheduled}")
+                    break
+                if now - last_progress >= 30:
+                    raise RuntimeError("Acquisition made no progress for 30 seconds")
+                time.sleep(0.1)
+
+        print("\nReading final histogram and statistics (no bin output)...")
+        bins = []
+        for i in range(1024):
+            awgn_write(0x14, i)
+            bins.append(read_count(0x18))
+        stats = diagnostic_statistics()
+        final_status = awgn_read(0x04)
+        total = stats[0][1]
+        accounted = sum(bins) + stats[1][1] + stats[2][1]
+        # CLEAR without an acquisition leaves DONE low, which is valid on early stop.
+        expected_status = 2 if scheduled else 0
+        passed = (total == scheduled and accounted == total and
+                  (final_status & 0x1F) == expected_status)
+        if not interrupted:
+            passed = passed and total == n
+        print(f"\nDiagnostic {'interrupted' if interrupted else 'complete'}: "
+              f"{total:,}/{n:,} samples, elapsed {time.monotonic()-started:.1f} s")
+        print_diagnostic_statistics(stats)
+        print(f"Sum of bins: {sum(bins):,}; accounted: {accounted:,}")
+        print(("Consistency: " if interrupted else "Result: ") +
+              ("PASS" if passed else "FAIL"))
+        paths = save_diagnostic_csv(bins, stats)
+        return {"total": total, "target": n, "passed": passed,
+                "interrupted": interrupted, "csv": paths}
+    except KeyboardInterrupt:
+        print("\nDiagnostic abandoned; CSV saving is not guaranteed.")
+        print("Any command already running continues on the FPGA; PRNG not reset.")
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+
 def test3():
 
     print("\nTest 3: AWGN register write/read")
@@ -365,6 +527,7 @@ def main():
             print("\n1. Read System registers (slot 0)")
             print("2. Acquire N AWGN samples and read histogram/statistics")
             print("3. Test AWGN registers (write/read)")
+            print("4. AWGN diagnostic (sample target, live statistics, dated CSV)")
             print("0. Exit")
             choice = input("Enter your choice: ").strip()
             try:
@@ -376,11 +539,13 @@ def main():
                     acquire_N()
                 elif choice == "3":
                     test3()
+                elif choice == "4":
+                    acquire_diagnostic()
                 elif choice == "0":
                     break
                 else:
                     print("Invalid choice.")
-            except (RuntimeError, serial.SerialException) as exc:
+            except (RuntimeError, OSError, serial.SerialException) as exc:
                 print(f"ERROR: {exc}")
     finally:
         ser.close()
