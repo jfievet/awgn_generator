@@ -1,0 +1,3 @@
+[submodule "demo/uart_register_bridge"]
+	path = demo/uart_register_bridge
+	url = https://github.com/jfievet/uart_register_bridge
