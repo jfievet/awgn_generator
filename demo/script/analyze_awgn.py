@@ -2,7 +2,7 @@ import csv
 import numpy as np
 import matplotlib.pyplot as plt
 
-CSV_FILE = "awgn_histogram_20261225_164800.csv"
+CSV_FILE = "awgn_histogram_20261226_113914.csv"
 
 # ---------------------------------------------------------
 # Read histogram

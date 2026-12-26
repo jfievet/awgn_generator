@@ -6,6 +6,9 @@ use ieee.numeric_std.all;
 use work.bm_rtl_pkg.all;
 
 entity bm_axis_rtl is
+
+-- reference parameters
+
     generic (
         BM_U1_BITS : integer := 32;
         BM_U2_BITS : integer := 24;
@@ -43,6 +46,57 @@ entity bm_axis_rtl is
         BM_ROUNDING_MODE : integer := 0;
         BM_OVERFLOW_MODE : integer := 0
     );
+
+
+--    -- Optimized parameters
+--    generic (
+--        -- Uniform random number generator
+--        BM_U1_BITS               : integer := 32;
+--        BM_U2_BITS               : integer := 16;
+--        BM_PRNG_BITS             : integer := 64;
+--        BM_PRNG_SEED             : std_logic_vector(63 downto 0) := x"123456789ABCDEF1";
+--
+--        -- Logarithm
+--        BM_LOG_XY_BITS           : integer := 24;
+--        BM_LOG_X_BITS            : integer := 24;
+--        BM_LOG_Y_BITS            : integer := 24;
+--        BM_LOG_X_FRAC_BITS       : integer := 20;
+--        BM_LOG_Y_FRAC_BITS       : integer := 20;
+--        BM_LOG_Z_BITS            : integer := 24;
+--        BM_LOG_Z_FRAC_BITS       : integer := 20;
+--        BM_LOG_ITERATIONS        : integer := 20;
+--        BM_LOG_CONST_BITS        : integer := 24;
+--        BM_LOG_CONST_FRAC_BITS   : integer := 22;
+--        BM_LOG_OUTPUT_BITS       : integer := 24;
+--        BM_LOG_OUTPUT_FRAC_BITS  : integer := 16;
+--
+--        -- Square root
+--        BM_SQRT_INPUT_BITS       : integer := 24;
+--        BM_SQRT_INPUT_FRAC_BITS  : integer := 16;
+--        BM_SQRT_OUTPUT_BITS      : integer := 18;
+--        BM_SQRT_OUTPUT_FRAC_BITS : integer := 14;
+--        BM_SQRT_REMAINDER_BITS   : integer := 20;
+--
+--        -- Trigonometric functions
+--        BM_TRIG_XY_BITS          : integer := 16;
+--        BM_TRIG_X_BITS           : integer := 16;
+--        BM_TRIG_Y_BITS           : integer := 16;
+--        BM_TRIG_X_FRAC_BITS      : integer := 13;
+--        BM_TRIG_Y_FRAC_BITS      : integer := 13;
+--        BM_TRIG_Z_BITS           : integer := 16;
+--        BM_TRIG_Z_FRAC_BITS      : integer := 14;
+--        BM_TRIG_ITERATIONS       : integer := 16;
+--        BM_TRIG_CONST_BITS       : integer := 16;
+--        BM_TRIG_CONST_FRAC_BITS  : integer := 15;
+--
+--        -- Output configuration
+--        BM_OUTPUT_BITS           : integer := 16;
+--        BM_OUTPUT_FRAC_BITS      : integer := 10;
+--        BM_ROUNDING_MODE         : integer := 0;
+--        BM_OVERFLOW_MODE         : integer := 0
+--    );
+
+
     port (
         aclk          : in  std_logic;
         aresetn       : in  std_logic;
